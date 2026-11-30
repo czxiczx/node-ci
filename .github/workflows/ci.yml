@@ -50,8 +50,12 @@ jobs:
       - name: Check EC2 settings
         id: ec2
         env:
-          READY: ${{ secrets.EC2_HOST != '' && secrets.EC2_USER != '' && secrets.EC2_SSH_KEY_B64 != '' && secrets.EC2_KNOWN_HOSTS != '' }}
-        run: printf 'ready=%s\n' "$READY" >> "$GITHUB_OUTPUT"
+          READY: ${{ secrets.EC2_HOST != '' && secrets.EC2_USER != '' && secrets.EC2_SSH_KEY_B64 != '' }}
+        run: |
+          printf 'ready=%s\n' "$READY" >> "$GITHUB_OUTPUT"
+          if [ "$READY" != 'true' ]; then
+            echo '::warning::Deploy skipped: set EC2_HOST, EC2_USER and EC2_SSH_KEY_B64 in repository secrets'
+          fi
 
   deploy:
     name: Deploy to EC2
@@ -83,7 +87,20 @@ jobs:
           mkdir -p "$dir"
           printf '%s' "$EC2_SSH_KEY_B64" | base64 --decode > "$dir/key"
           chmod 600 "$dir/key"
-          printf '%s\n' "$EC2_KNOWN_HOSTS" > "$dir/known_hosts"
+          if [ -n "$EC2_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$EC2_KNOWN_HOSTS" > "$dir/scanned"
+          else
+            for attempt in 1 2 3 4 5 6; do
+              ssh-keyscan -T 10 -t ed25519,ecdsa,rsa "$EC2_HOST" > "$dir/scanned" 2>/dev/null || true
+              [ -s "$dir/scanned" ] && break
+              sleep 10
+            done
+          fi
+          sed -E 's/^[^ ]+/node-ci-ec2/' "$dir/scanned" > "$dir/known_hosts"
+          if [ ! -s "$dir/known_hosts" ]; then
+            echo "::error::Could not get SSH host key from EC2 (check that the instance is running and port 22 is open)"
+            exit 1
+          fi
           cat > "$dir/config" <<EOF
           Host node-ci-ec2
             HostName $EC2_HOST
